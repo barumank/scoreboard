@@ -1,0 +1,1326 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Турнирное табло</title>
+<link href="https://fonts.googleapis.com/css2?family=Oswald:wght@400;700&display=swap" rel="stylesheet">
+
+<!-- Firebase SDK (через CDN, модульный синтаксис v10) -->
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+  import { getDatabase, ref, onValue, set, get, child }
+    from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+
+  // ====================================================================
+  // 🔑 ВСТАВЬ СЮДА СВОЙ КОНФИГ ИЗ FIREBASE (Часть 1, Шаг 5)
+  // ====================================================================
+const firebaseConfig = {
+  apiKey: "AIzaSyBzX7Dbml3V60UcjUQOhq7aVZbkLUp2ajU",
+  authDomain: "scoreboard-fgc.firebaseapp.com",
+  databaseURL: "https://scoreboard-fgc-default-rtdb.europe-west1.firebasedatabase.app",
+  projectId: "scoreboard-fgc",
+  storageBucket: "scoreboard-fgc.firebasestorage.app",
+  messagingSenderId: "555045871009",
+  appId: "1:555045871009:web:a813b48449f9a19b7fbfe0",
+  measurementId: "G-T68CEXJQJF"
+};
+  // ====================================================================
+
+  const app = initializeApp(firebaseConfig);
+  const db = getDatabase(app);
+
+  // Делаем функции доступными глобально для остального скрипта
+  window.fb = {
+    db,
+    ref: (path) => ref(db, path),
+    onValue,
+    set,
+    get,
+    child
+  };
+
+  // Сообщаем основному скрипту, что Firebase готов
+  window.dispatchEvent(new Event('firebase-ready'));
+</script>
+
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; }
+  body {
+    font-family: 'Oswald', 'Arial Narrow', Arial, sans-serif;
+    background: transparent;
+    color: #fff;
+    overflow: hidden;
+  }
+
+  /* ===== РЕЖИМ ОТОБРАЖЕНИЯ (для OBS) ===== */
+  .overlay {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    background-color: var(--bg-color, transparent);
+    background-image: var(--overlay-image, url('overlay.png'));
+    background-size: 100% 100%;
+    background-repeat: no-repeat;
+    background-position: center top;
+  }
+
+  .plate {
+    position: absolute;
+    top: var(--name-top, 3%);
+    height: 5.7%;
+    display: flex;
+    align-items: center;
+    padding: 0 5% 0 8%;
+  }
+  .plate.left  { left: 6.5%;  width: 26.5%; transform: translateX(var(--name-shift-left,  0%)); }
+  .plate.right { left: 57%;   width: 26.5%; transform: translateX(var(--name-shift-right, 0%)); }
+
+  .plate .name {
+    font-weight: 700;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    white-space: nowrap;
+    width: 100%;
+    transition: opacity 0.3s ease;
+    font-size: var(--name-font-size, 22px);
+  }
+  .plate.left .name { text-align: left; }
+  .plate.right .name { text-align: right; }
+
+  .score-box {
+    position: absolute;
+    top: var(--score-top, 3%);
+    height: 5.7%;
+    width: 4.5%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .score-box.left  { left: 33%;   transform: translateX(var(--score-shift-left,  0%)); }
+  .score-box.right { left: 62.5%; transform: translateX(var(--score-shift-right, 0%)); }
+
+  .score-num {
+    font-size: var(--score-font-size, 28px);
+    font-weight: 900;
+    color: #fff;
+    transition: color 0.3s ease;
+    display: inline-block;
+  }
+
+  .flag-box {
+    position: absolute;
+    top: var(--flag-top, 3%);
+    height: 5.7%;
+    width: 2.5%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+  .flag-box.left  { left: 3.5%; transform: translateX(var(--flag-shift-left,  0%)); }
+  .flag-box.right { left: 84%;  transform: translateX(var(--flag-shift-right, 0%)); }
+
+  .flag-box img {
+    height: var(--flag-size, 75%);
+    max-width: 95%;
+    width: auto;
+    object-fit: contain;
+    display: block;
+  }
+  .flag-box .flag-emoji {
+    font-size: var(--flag-emoji-size, 22px);
+    line-height: 1;
+  }
+  .flag-box.hidden { display: none; }
+
+  .tournament {
+    position: absolute;
+    top: 10%;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: clamp(12px, 1.1vw, 20px);
+    letter-spacing: 4px;
+    text-transform: uppercase;
+    color: #b3e5fc;
+  }
+  .tournament.hidden { display: none; }
+
+  @keyframes scorePulse {
+    0%   { transform: scale(1);   color: #fff; }
+    30%  { transform: scale(1.6); color: #ffeb3b; }
+    60%  { transform: scale(1.3); color: #ffeb3b; }
+    100% { transform: scale(1);   color: #fff; }
+  }
+  .score-num.animate { animation: scorePulse 0.8s ease-out; }
+
+  @keyframes plateFlash {
+    0%, 100% { filter: brightness(1); }
+    40%      { filter: brightness(1.6); }
+  }
+  .plate.flash { animation: plateFlash 0.6s ease-out; }
+
+  @keyframes nameSwap {
+    0%   { opacity: 1; transform: translateY(0); }
+    40%  { opacity: 0; transform: translateY(-8px); }
+    60%  { opacity: 0; transform: translateY(8px); }
+    100% { opacity: 1; transform: translateY(0); }
+  }
+  .name.swap { animation: nameSwap 0.5s ease; }
+
+  /* ===== РЕЖИМ УПРАВЛЕНИЯ ===== */
+  body.control-mode {
+    background: #1e1e2e;
+    padding: 30px;
+    overflow: auto;
+    font-family: Arial, sans-serif;
+  }
+  .control-panel {
+    max-width: 780px; margin: 0 auto;
+    background: #2a2a3e; padding: 30px; border-radius: 12px;
+  }
+  .control-panel h1 { margin-bottom: 25px; color: #4fc3f7; font-size: 26px; }
+  .control-panel h2 { color: #81d4fa; font-size: 18px; margin-bottom: 12px; }
+  .row { display: flex; gap: 15px; margin-bottom: 15px; align-items: center; flex-wrap: wrap; }
+  .row label { min-width: 120px; color: #aaa; font-size: 14px; }
+  .row input[type="text"], .row input[type="number"], .row select {
+    flex: 1; min-width: 150px; padding: 10px 14px;
+    background: #1e1e2e; border: 1px solid #444; color: #fff;
+    border-radius: 6px; font-size: 16px; font-family: inherit;
+  }
+  .flag-select { flex: 0 0 140px !important; min-width: 140px !important; }
+  .btn-group { display: flex; gap: 8px; }
+  button {
+    padding: 10px 18px; background: #4fc3f7; color: #000;
+    border: none; border-radius: 6px; cursor: pointer;
+    font-weight: bold; font-size: 14px;
+    transition: background 0.2s, transform 0.1s;
+  }
+  button:hover { background: #29b6f6; }
+  button:active { transform: scale(0.96); }
+  button.minus { background: #e57373; }
+  button.minus:hover { background: #ef5350; }
+  button.reset { background: #ffb74d; margin-top: 12px; width: 100%; }
+
+  .section { border-top: 1px solid #3a3a4e; padding-top: 20px; margin-top: 20px; }
+  .hint { background: #1a3a5c; padding: 15px; border-radius: 8px; margin-bottom: 20px; font-size: 13px; line-height: 1.6; color: #b3e5fc; }
+  .mode-toggle { display: flex; background: #1e1e2e; border-radius: 8px; padding: 4px; gap: 4px; margin-bottom: 20px; }
+  .mode-toggle button { flex: 1; background: transparent; color: #888; padding: 12px; border-radius: 6px; font-size: 14px; transition: all 0.2s; }
+  .mode-toggle button.active { background: #4fc3f7; color: #000; }
+  .mode-toggle button:hover:not(.active) { background: #333; color: #fff; }
+  .players-list { background: #1e1e2e; border: 1px solid #444; border-radius: 8px; padding: 12px; margin-bottom: 12px; max-height: 260px; overflow-y: auto; }
+  .players-list:empty::before { content: 'Список пуст. Добавьте игроков ниже.'; color: #666; font-size: 13px; font-style: italic; }
+  .player-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; background: #2a2a3e; border-radius: 6px; margin-bottom: 6px; }
+  .player-item:last-child { margin-bottom: 0; }
+  .player-item .pi-flag {
+    width: 28px; height: 20px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 18px; line-height: 1;
+    background: #111; border-radius: 3px;
+    flex-shrink: 0;
+  }
+  .player-item .pi-flag img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  .player-item .pi-name { flex: 1; font-size: 15px; color: #e0e0e0; }
+  .add-player-row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .add-player-row input {
+    flex: 1; min-width: 180px; padding: 10px 14px;
+    background: #1e1e2e; border: 1px solid #444; color: #fff;
+    border-radius: 6px; font-size: 15px; font-family: inherit;
+  }
+  .add-player-row select {
+    flex: 0 0 140px; padding: 10px 14px;
+    background: #1e1e2e; border: 1px solid #444; color: #fff;
+    border-radius: 6px; font-size: 15px; font-family: inherit;
+  }
+
+  .size-row {
+    display: grid;
+    grid-template-columns: 180px 1fr 80px;
+    gap: 12px;
+    align-items: center;
+    margin-bottom: 12px;
+  }
+  .size-row label { color: #aaa; font-size: 14px; }
+  .size-row input[type="range"] {
+    width: 100%; accent-color: #4fc3f7;
+    height: 6px;
+  }
+  .size-row .size-value {
+    background: #1e1e2e;
+    border: 1px solid #444;
+    color: #4fc3f7;
+    font-weight: bold;
+    padding: 6px 10px;
+    border-radius: 6px;
+    text-align: center;
+    font-size: 14px;
+    font-family: monospace;
+  }
+
+  .hidden { display: none !important; }
+
+  button.reset-all { background: #ef5350; color: #fff; margin-top: 12px; width: 100%; padding: 12px; font-size: 15px; }
+  button.reset-all:hover { background: #e53935; }
+  button.swap { background: #ba68c8; color: #fff; width: 100%; margin-top: 12px; font-size: 15px; padding: 12px; }
+  button.swap:hover { background: #ab47bc; }
+  button.small { padding: 8px 12px; font-size: 13px; }
+  button.danger-small { background: #e57373; padding: 8px 12px; font-size: 13px; }
+  button.danger-small:hover { background: #ef5350; }
+  button.reset-sizes {
+    background: #78909c; color: #fff; width: 100%;
+    margin-top: 8px; padding: 10px; font-size: 13px;
+  }
+  button.reset-sizes:hover { background: #607d8b; }
+
+  .settings-spoiler {
+    border-top: 1px solid #3a3a4e;
+    margin-top: 20px;
+    padding-top: 20px;
+  }
+  .spoiler-toggle {
+    width: 100%;
+    background: #3a3a4e;
+    color: #81d4fa;
+    padding: 14px 18px;
+    border-radius: 8px;
+    font-size: 15px;
+    font-weight: bold;
+    text-align: left;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    transition: background 0.2s;
+  }
+  .spoiler-toggle:hover { background: #454560; }
+  .spoiler-toggle .chevron {
+    display: inline-block;
+    transition: transform 0.25s ease;
+    font-size: 14px;
+  }
+  .spoiler-toggle.open .chevron { transform: rotate(90deg); }
+  .spoiler-content {
+    overflow: hidden;
+    max-height: 0;
+    transition: max-height 0.35s ease;
+  }
+  .spoiler-content.open { max-height: 3000px; }
+  .spoiler-content .section:first-child { border-top: none; padding-top: 15px; margin-top: 10px; }
+
+  .color-picker { display: flex; gap: 10px; flex-wrap: wrap; }
+  .color-swatch {
+    width: 50px; height: 50px;
+    border-radius: 8px;
+    cursor: pointer;
+    border: 3px solid transparent;
+    transition: transform 0.15s, border-color 0.2s;
+    position: relative;
+  }
+  .color-swatch:hover { transform: scale(1.08); }
+  .color-swatch.active {
+    border-color: #4fc3f7;
+    box-shadow: 0 0 12px rgba(79, 195, 247, 0.6);
+  }
+  .color-swatch .color-label {
+    position: absolute;
+    bottom: -22px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 11px;
+    color: #aaa;
+    white-space: nowrap;
+  }
+  .color-picker-wrap { padding-bottom: 28px; }
+
+  .overlay-picker { display: flex; gap: 12px; flex-wrap: wrap; }
+  .overlay-option {
+    flex: 1;
+    min-width: 140px;
+    padding: 14px;
+    background: #1e1e2e;
+    border: 2px solid #444;
+    border-radius: 8px;
+    cursor: pointer;
+    text-align: center;
+    color: #ccc;
+    font-size: 14px;
+    font-weight: bold;
+    transition: all 0.2s;
+  }
+  .overlay-option:hover {
+    background: #2a2a3e;
+    border-color: #666;
+  }
+  .overlay-option.active {
+    border-color: #4fc3f7;
+    background: #1a3a5c;
+    color: #4fc3f7;
+    box-shadow: 0 0 10px rgba(79, 195, 247, 0.4);
+  }
+  .overlay-option .ov-icon {
+    font-size: 28px;
+    display: block;
+    margin-bottom: 6px;
+  }
+
+  .toggle-switch {
+    position: relative;
+    display: inline-block;
+    width: 54px;
+    height: 28px;
+  }
+  .toggle-switch input { opacity: 0; width: 0; height: 0; }
+  .toggle-slider {
+    position: absolute;
+    cursor: pointer;
+    top: 0; left: 0; right: 0; bottom: 0;
+    background-color: #555;
+    border-radius: 28px;
+    transition: 0.3s;
+  }
+  .toggle-slider:before {
+    position: absolute;
+    content: "";
+    height: 22px; width: 22px;
+    left: 3px; bottom: 3px;
+    background-color: white;
+    border-radius: 50%;
+    transition: 0.3s;
+  }
+  .toggle-switch input:checked + .toggle-slider { background-color: #4fc3f7; }
+  .toggle-switch input:checked + .toggle-slider:before { transform: translateX(26px); }
+
+  /* Индикатор подключения */
+  .connection-status {
+    position: fixed;
+    top: 10px; right: 10px;
+    padding: 6px 12px;
+    border-radius: 20px;
+    font-size: 12px;
+    font-weight: bold;
+    z-index: 9999;
+    transition: all 0.3s;
+  }
+  .connection-status.connected   { background: #2e7d32; color: #fff; }
+  .connection-status.connecting  { background: #f57c00; color: #fff; }
+  .connection-status.error       { background: #c62828; color: #fff; }
+</style>
+</head>
+<body>
+
+<!-- ОТОБРАЖЕНИЕ (для OBS) -->
+<div id="displayView">
+  <div class="overlay" id="overlayBox">
+    <div class="flag-box left hidden" id="flagLeft"></div>
+    <div class="plate left" id="plateLeft">
+      <div class="name" id="nameLeft">PLAYER 1</div>
+    </div>
+    <div class="score-box left">
+      <span class="score-num" id="scoreLeftNum">0</span>
+    </div>
+    <div class="plate right" id="plateRight">
+      <div class="name" id="nameRight">PLAYER 2</div>
+    </div>
+    <div class="score-box right">
+      <span class="score-num" id="scoreRightNum">0</span>
+    </div>
+    <div class="flag-box right hidden" id="flagRight"></div>
+    <div class="tournament" id="tournamentName">TOURNAMENT</div>
+  </div>
+</div>
+
+<!-- ПАНЕЛЬ УПРАВЛЕНИЯ -->
+<div id="controlView" style="display:none">
+  <div class="control-panel">
+    <h1>⚙️ Панель управления турниром</h1>
+
+    <div class="hint">
+      💡 Эта вкладка — пульт управления. Все изменения мгновенно сохраняются в облаке (Firebase) и видны в OBS.<br>
+      🌐 Для OBS используй ту же страницу <b>без <code>?control</code></b>.<br>
+      📁 Положите файлы <code>overlay.png</code>, <code>overlay2.png</code>, <code>overlay3.png</code> рядом с HTML.<br>
+      🏳️ Для флагов положите <code>flag-ru.png</code>, <code>flag-by.png</code>, <code>flag-kz.png</code>.
+    </div>
+
+    <div class="row">
+      <label>Название турнира:</label>
+      <input type="text" id="ctrlTournament" placeholder="Название турнира" maxlength="40">
+    </div>
+
+    <div class="row">
+      <label>Показать название:</label>
+      <label class="toggle-switch">
+        <input type="checkbox" id="ctrlTournamentVisible" checked>
+        <span class="toggle-slider"></span>
+      </label>
+    </div>
+
+    <div class="section">
+      <h2>🖼️ Выбор оверлея (под игровую дисциплину)</h2>
+      <div class="overlay-picker" id="overlayPicker">
+        <div class="overlay-option" data-overlay="overlay.png">
+          <span class="ov-icon">🎮</span>
+          Оверлей 1
+        </div>
+        <div class="overlay-option" data-overlay="overlay2.png">
+          <span class="ov-icon">🏆</span>
+          Оверлей 2
+        </div>
+        <div class="overlay-option" data-overlay="overlay3.png">
+          <span class="ov-icon">⚔️</span>
+          Оверлей 3
+        </div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>🎨 Цвет фона окна</h2>
+      <div class="color-picker color-picker-wrap" id="colorPicker">
+        <div class="color-swatch" style="background:#ffffff" data-color="#ffffff"><span class="color-label">Белый</span></div>
+        <div class="color-swatch" style="background:#00b140" data-color="#00b140"><span class="color-label">Зелёный</span></div>
+        <div class="color-swatch" style="background:#e53935" data-color="#e53935"><span class="color-label">Красный</span></div>
+        <div class="color-swatch" style="background:#ff80ab" data-color="#ff80ab"><span class="color-label">Розовый</span></div>
+        <div class="color-swatch" style="background:#ffeb3b" data-color="#ffeb3b"><span class="color-label">Жёлтый</span></div>
+        <div class="color-swatch" style="background:#1e88e5" data-color="#1e88e5"><span class="color-label">Синий</span></div>
+      </div>
+    </div>
+
+    <div class="settings-spoiler">
+      <button class="spoiler-toggle" id="spoilerToggle" onclick="toggleSpoiler()">
+        <span>🎛️ Настройки отображения (размеры и положение)</span>
+        <span class="chevron">▶</span>
+      </button>
+      <div class="spoiler-content" id="spoilerContent">
+
+        <div class="section">
+          <h2>📐 Размеры элементов на табло</h2>
+          <div class="size-row">
+            <label>Размер шрифта имени:</label>
+            <input type="range" id="sizeName" min="10" max="60" step="1" value="22">
+            <div class="size-value" id="sizeNameVal">22 px</div>
+          </div>
+          <div class="size-row">
+            <label>Размер счёта:</label>
+            <input type="range" id="sizeScore" min="12" max="80" step="1" value="28">
+            <div class="size-value" id="sizeScoreVal">28 px</div>
+          </div>
+          <div class="size-row">
+            <label>Размер флагов:</label>
+            <input type="range" id="sizeFlag" min="30" max="100" step="1" value="75">
+            <div class="size-value" id="sizeFlagVal">75 %</div>
+          </div>
+          <button class="reset-sizes" onclick="resetSizes()">↺ Сбросить размеры по умолчанию</button>
+        </div>
+
+        <div class="section">
+          <h2>📏 Вертикальное положение блоков</h2>
+          <p style="color:#888; font-size:13px; margin-bottom:12px;">
+            Значение в % от высоты окна. 0% — самый верх, большее значение — ниже.
+          </p>
+          <div class="size-row">
+            <label>Высота имён:</label>
+            <input type="range" id="posName" min="0" max="95" step="0.1" value="3">
+            <div class="size-value" id="posNameVal">3.0 %</div>
+          </div>
+          <div class="size-row">
+            <label>Высота счёта:</label>
+            <input type="range" id="posScore" min="0" max="95" step="0.1" value="3">
+            <div class="size-value" id="posScoreVal">3.0 %</div>
+          </div>
+          <div class="size-row">
+            <label>Высота флагов:</label>
+            <input type="range" id="posFlag" min="0" max="95" step="0.1" value="3">
+            <div class="size-value" id="posFlagVal">3.0 %</div>
+          </div>
+          <button class="reset-sizes" onclick="resetPositions()">↺ Сбросить положение по умолчанию</button>
+        </div>
+
+        <div class="section">
+          <h2>↔️ Горизонтальное смещение блоков</h2>
+          <p style="color:#888; font-size:13px; margin-bottom:12px;">
+            Смещение относительно текущего положения. Отрицательное значение — влево, положительное — вправо.
+          </p>
+          <div class="size-row">
+            <label>Имя слева:</label>
+            <input type="range" id="shiftNameLeft" min="-30" max="30" step="0.1" value="0">
+            <div class="size-value" id="shiftNameLeftVal">0.0 %</div>
+          </div>
+          <div class="size-row">
+            <label>Имя справа:</label>
+            <input type="range" id="shiftNameRight" min="-30" max="30" step="0.1" value="0">
+            <div class="size-value" id="shiftNameRightVal">0.0 %</div>
+          </div>
+          <div class="size-row">
+            <label>Счёт слева:</label>
+            <input type="range" id="shiftScoreLeft" min="-30" max="60" step="0.1" value="0">
+            <div class="size-value" id="shiftScoreLeftVal">0.0 %</div>
+          </div>
+          <div class="size-row">
+            <label>Счёт справа:</label>
+            <input type="range" id="shiftScoreRight" min="-60" max="30" step="0.1" value="0">
+            <div class="size-value" id="shiftScoreRightVal">0.0 %</div>
+          </div>
+          <div class="size-row">
+            <label>Флаг слева:</label>
+            <input type="range" id="shiftFlagLeft" min="-30" max="300" step="0.1" value="0">
+            <div class="size-value" id="shiftFlagLeftVal">0.0 %</div>
+          </div>
+          <div class="size-row">
+            <label>Флаг справа:</label>
+            <input type="range" id="shiftFlagRight" min="-30" max="300" step="0.1" value="0">
+            <div class="size-value" id="shiftFlagRightVal">0.0 %</div>
+          </div>
+          <button class="reset-sizes" onclick="resetShifts()">↺ Сбросить смещение по умолчанию</button>
+        </div>
+
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Способ добавления игроков</h2>
+      <div class="mode-toggle">
+        <button id="modeManualBtn" onclick="setInputMode('manual')">✍️ Вручную текстом</button>
+        <button id="modeListBtn" onclick="setInputMode('list')">📋 Из списка</button>
+      </div>
+      <div id="playersManager">
+        <h2 style="font-size:15px; color:#aaa;">Список игроков:</h2>
+        <div class="players-list" id="playersList"></div>
+        <div class="add-player-row">
+          <input type="text" id="newPlayerName" placeholder="Имя нового игрока (до 20 симв.)" maxlength="20" onkeydown="if(event.key==='Enter') addPlayer()">
+          <select id="newPlayerFlag">
+            <option value="">Без флага</option>
+            <option value="ru">🇷🇺 Россия</option>
+            <option value="by">🇧🇾 Беларусь</option>
+            <option value="kz">🇰🇿 Казахстан</option>
+          </select>
+          <button onclick="addPlayer()">➕ Добавить</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="row">
+        <label>Игрок слева:</label>
+        <input type="text" id="ctrlNameLeft" placeholder="Имя" maxlength="20" class="manual-input">
+        <select id="ctrlSelectLeft" class="list-input hidden"></select>
+      </div>
+      <div class="row manual-input">
+        <label>Флаг слева:</label>
+        <select id="ctrlFlagLeft" class="flag-select">
+          <option value="">Без флага</option>
+          <option value="ru">🇷🇺 Россия</option>
+          <option value="by">🇧🇾 Беларусь</option>
+          <option value="kz">🇰🇿 Казахстан</option>
+        </select>
+      </div>
+      <div class="row">
+        <label>Счёт слева:</label>
+        <input type="number" id="ctrlScoreLeft" value="0" min="0">
+        <div class="btn-group">
+          <button onclick="changeScore('left', 1)">+1</button>
+          <button class="minus" onclick="changeScore('left', -1)">−1</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="row">
+        <label>Игрок справа:</label>
+        <input type="text" id="ctrlNameRight" placeholder="Имя" maxlength="20" class="manual-input">
+        <select id="ctrlSelectRight" class="list-input hidden"></select>
+      </div>
+      <div class="row manual-input">
+        <label>Флаг справа:</label>
+        <select id="ctrlFlagRight" class="flag-select">
+          <option value="">Без флага</option>
+          <option value="ru">🇷🇺 Россия</option>
+          <option value="by">🇧🇾 Беларусь</option>
+          <option value="kz">🇰🇿 Казахстан</option>
+        </select>
+      </div>
+      <div class="row">
+        <label>Счёт справа:</label>
+        <input type="number" id="ctrlScoreRight" value="0" min="0">
+        <div class="btn-group">
+          <button onclick="changeScore('right', 1)">+1</button>
+          <button class="minus" onclick="changeScore('right', -1)">−1</button>
+        </div>
+      </div>
+    </div>
+
+    <button class="swap" onclick="swapPlayers()">🔄 Поменять имена местами</button>
+    <button class="reset" onclick="resetScore()">0️⃣ Обнулить счёт</button>
+    <button class="reset-all" onclick="resetAll()">🗑️ Сбросить всё</button>
+  </div>
+</div>
+
+<!-- Индикатор подключения -->
+<div class="connection-status connecting" id="connStatus">⏳ Подключение к Firebase...</div>
+
+<script>
+  const MAX_NAME_LEN = 20;
+
+  // === Имя «комнаты» — позволяет иметь несколько независимых табло ===
+  // Можно передать через URL: ?room=myroom
+  const ROOM = new URLSearchParams(location.search).get('room') || 'default';
+  const BASE_PATH = `scoreboard/${ROOM}`;
+
+  // === Значения по умолчанию ===
+  const DEFAULT_SIZES = {
+    nameSize:  22, scoreSize: 28, flagSize:  75,
+    namePos:   3,  scorePos:  3,  flagPos:   3,
+    nameShiftLeft: 0, nameShiftRight: 0,
+    scoreShiftLeft: 0, scoreShiftRight: 0,
+    flagShiftLeft: 0, flagShiftRight: 0
+  };
+  const DEFAULT_APPEARANCE = {
+    bgColor: 'transparent',
+    overlayImage: 'overlay.png',
+    tournamentVisible: true
+  };
+  const FLAGS = {
+    ru: { emoji: '🇷🇺', file: 'flag-ru.png', label: 'Россия' },
+    by: { emoji: '🇧🇾', file: 'flag-by.png', label: 'Беларусь' },
+    kz: { emoji: '🇰🇿', file: 'flag-kz.png', label: 'Казахстан' }
+  };
+  const flagFileAvailable = { ru: undefined, by: undefined, kz: undefined };
+
+  const defaults = {
+    tournament: 'TOURNAMENT',
+    nameLeft: 'PLAYER 1', nameRight: 'PLAYER 2',
+    scoreLeft: 0, scoreRight: 0,
+    flagLeft: '', flagRight: '',
+    _swapFlag: 0
+  };
+  const defaultSettings = { inputMode: 'manual', players: [] };
+
+  const isControl = new URLSearchParams(location.search).has('control');
+
+  // ====================================================================
+  // ===== Локальный кеш (чтобы было что показать до загрузки из FB) =====
+  // ====================================================================
+  let cachedData       = { ...defaults };
+  let cachedSizes      = { ...DEFAULT_SIZES };
+  let cachedAppearance = { ...DEFAULT_APPEARANCE };
+  let cachedSettings   = { ...defaultSettings };
+
+  // ====================================================================
+  // ============== РАБОТА С FIREBASE — обёртки =========================
+  // ====================================================================
+  let fbReady = false;
+
+  function waitForFirebase() {
+    return new Promise(resolve => {
+      if (window.fb) { fbReady = true; resolve(); return; }
+      window.addEventListener('firebase-ready', () => { fbReady = true; resolve(); }, { once: true });
+    });
+  }
+
+  function setConnStatus(state, text) {
+    const el = document.getElementById('connStatus');
+    if (!el) return;
+    el.classList.remove('connected','connecting','error');
+    el.classList.add(state);
+    el.textContent = text;
+    if (state === 'connected') {
+      setTimeout(() => { el.style.opacity = '0'; }, 2000);
+    } else {
+      el.style.opacity = '1';
+    }
+  }
+
+  // Универсальные функции чтения/записи
+  function fbSet(path, value) {
+    if (!fbReady) return Promise.resolve();
+    return window.fb.set(window.fb.ref(`${BASE_PATH}/${path}`), value)
+      .catch(err => { console.error('Firebase write error:', err); setConnStatus('error', '⚠️ Ошибка записи'); });
+  }
+  function fbSubscribe(path, callback) {
+    if (!fbReady) return;
+    window.fb.onValue(window.fb.ref(`${BASE_PATH}/${path}`), snapshot => {
+      callback(snapshot.val());
+    }, err => {
+      console.error('Firebase read error:', err);
+      setConnStatus('error', '⚠️ Ошибка подключения');
+    });
+  }
+
+  // ====== Геттеры/сеттеры с кешем ======
+  function loadData()       { return { ...defaults,           ...cachedData }; }
+  function loadSizes()      { return { ...DEFAULT_SIZES,      ...cachedSizes }; }
+  function loadAppearance() { return { ...DEFAULT_APPEARANCE, ...cachedAppearance }; }
+  function loadSettings()   {
+    const s = { ...defaultSettings, ...cachedSettings };
+    s.players = (s.players || []).map(p =>
+      typeof p === 'string' ? { name: p, flag: '' } : { name: p.name || '', flag: p.flag || '' }
+    );
+    return s;
+  }
+
+  function saveData(d)       { cachedData = d;       fbSet('data', d); }
+  function saveSizes(s)      { cachedSizes = s;      fbSet('sizes', s); }
+  function saveAppearance(a) { cachedAppearance = a; fbSet('appearance', a); }
+  function saveSettings(s)   { cachedSettings = s;   fbSet('settings', s); }
+
+  // ====================================================================
+  // ===== Применение настроек к DOM =====================================
+  // ====================================================================
+  function applySizesToOverlay(sizes) {
+    const root = document.documentElement;
+    root.style.setProperty('--name-font-size',  sizes.nameSize  + 'px');
+    root.style.setProperty('--score-font-size', sizes.scoreSize + 'px');
+    root.style.setProperty('--flag-size',       sizes.flagSize  + '%');
+    root.style.setProperty('--flag-emoji-size', Math.round(sizes.flagSize * 0.29) + 'px');
+    root.style.setProperty('--name-top',  sizes.namePos  + '%');
+    root.style.setProperty('--score-top', sizes.scorePos + '%');
+    root.style.setProperty('--flag-top',  sizes.flagPos  + '%');
+    root.style.setProperty('--name-shift-left',   (sizes.nameShiftLeft   || 0) + '%');
+    root.style.setProperty('--name-shift-right',  (sizes.nameShiftRight  || 0) + '%');
+    root.style.setProperty('--score-shift-left',  (sizes.scoreShiftLeft  || 0) + '%');
+    root.style.setProperty('--score-shift-right', (sizes.scoreShiftRight || 0) + '%');
+    root.style.setProperty('--flag-shift-left',   (sizes.flagShiftLeft   || 0) + '%');
+    root.style.setProperty('--flag-shift-right',  (sizes.flagShiftRight  || 0) + '%');
+  }
+
+  function applyAppearance(app) {
+    const root = document.documentElement;
+    root.style.setProperty('--bg-color', app.bgColor || 'transparent');
+    root.style.setProperty('--overlay-image', `url('${app.overlayImage || 'overlay.png'}')`);
+    const t = document.getElementById('tournamentName');
+    if (t) t.classList.toggle('hidden', !app.tournamentVisible);
+  }
+
+  function checkFlagFiles(cb) {
+    let pending = Object.keys(FLAGS).length;
+    Object.keys(FLAGS).forEach(code => {
+      const img = new Image();
+      img.onload  = () => { flagFileAvailable[code] = true;  if (--pending === 0) cb && cb(); };
+      img.onerror = () => { flagFileAvailable[code] = false; if (--pending === 0) cb && cb(); };
+      img.src = FLAGS[code].file;
+    });
+  }
+
+  function renderFlag(container, code) {
+    container.innerHTML = '';
+    if (!code || !FLAGS[code]) { container.classList.add('hidden'); return; }
+    container.classList.remove('hidden');
+    if (flagFileAvailable[code]) {
+      const img = document.createElement('img');
+      img.src = FLAGS[code].file;
+      img.alt = FLAGS[code].label;
+      container.appendChild(img);
+    } else {
+      const span = document.createElement('span');
+      span.className = 'flag-emoji';
+      span.textContent = FLAGS[code].emoji;
+      container.appendChild(span);
+    }
+  }
+
+  // ====================================================================
+  // ===== ОТОБРАЖЕНИЕ ===================================================
+  // ====================================================================
+  let prev = { scoreLeft: null, scoreRight: null };
+
+  function animateScore(side) {
+    const num = document.getElementById(side === 'left' ? 'scoreLeftNum' : 'scoreRightNum');
+    const plate = document.getElementById(side === 'left' ? 'plateLeft' : 'plateRight');
+    num.classList.remove('animate'); plate.classList.remove('flash');
+    void num.offsetWidth; void plate.offsetWidth;
+    num.classList.add('animate'); plate.classList.add('flash');
+  }
+  function animateSwap() {
+    const l = document.getElementById('nameLeft'), r = document.getElementById('nameRight');
+    l.classList.remove('swap'); r.classList.remove('swap');
+    void l.offsetWidth; void r.offsetWidth;
+    l.classList.add('swap'); r.classList.add('swap');
+  }
+
+  function fitNameToPlate(nameEl, desiredSize) {
+    const plate = nameEl.parentElement;
+    const style = getComputedStyle(plate);
+    const padLeft  = parseFloat(style.paddingLeft)  || 0;
+    const padRight = parseFloat(style.paddingRight) || 0;
+    const available = plate.clientWidth - padLeft - padRight;
+    if (available <= 0) return;
+
+    const minSize = 10;
+    let size = desiredSize;
+    nameEl.style.fontSize = size + 'px';
+
+    let safety = 60;
+    while (nameEl.scrollWidth > available && size > minSize && safety-- > 0) {
+      size -= 1;
+      nameEl.style.fontSize = size + 'px';
+    }
+    nameEl.style.letterSpacing = (size < desiredSize * 0.75) ? '1px' : '2px';
+  }
+
+  function renderDisplay(data, opts = { animate: true }) {
+    const sizes = loadSizes();
+    applySizesToOverlay(sizes);
+    applyAppearance(loadAppearance());
+
+    const nL = document.getElementById('nameLeft');
+    const nR = document.getElementById('nameRight');
+    nL.textContent = data.nameLeft;
+    nR.textContent = data.nameRight;
+    document.getElementById('scoreLeftNum').textContent = data.scoreLeft;
+    document.getElementById('scoreRightNum').textContent = data.scoreRight;
+    document.getElementById('tournamentName').textContent = data.tournament;
+
+    fitNameToPlate(nL, sizes.nameSize);
+    fitNameToPlate(nR, sizes.nameSize);
+
+    renderFlag(document.getElementById('flagLeft'),  data.flagLeft);
+    renderFlag(document.getElementById('flagRight'), data.flagRight);
+
+    if (opts.animate) {
+      if (prev.scoreLeft !== null && data.scoreLeft !== prev.scoreLeft) animateScore('left');
+      if (prev.scoreRight !== null && data.scoreRight !== prev.scoreRight) animateScore('right');
+    }
+    prev.scoreLeft = data.scoreLeft; prev.scoreRight = data.scoreRight;
+  }
+
+  // ====================================================================
+  // ===== УПРАВЛЕНИЕ ====================================================
+  // ====================================================================
+  function renderControl(data) {
+    document.getElementById('ctrlTournament').value = data.tournament;
+    document.getElementById('ctrlNameLeft').value = data.nameLeft;
+    document.getElementById('ctrlNameRight').value = data.nameRight;
+    document.getElementById('ctrlScoreLeft').value = data.scoreLeft;
+    document.getElementById('ctrlScoreRight').value = data.scoreRight;
+    document.getElementById('ctrlFlagLeft').value  = data.flagLeft || '';
+    document.getElementById('ctrlFlagRight').value = data.flagRight || '';
+  }
+
+  function renderAppearanceControl() {
+    const app = loadAppearance();
+    document.getElementById('ctrlTournamentVisible').checked = !!app.tournamentVisible;
+    document.querySelectorAll('#colorPicker .color-swatch').forEach(sw => {
+      sw.classList.toggle('active', sw.dataset.color === app.bgColor);
+    });
+    document.querySelectorAll('#overlayPicker .overlay-option').forEach(op => {
+      op.classList.toggle('active', op.dataset.overlay === app.overlayImage);
+    });
+  }
+
+  function renderSizesControl() {
+    const s = loadSizes();
+    document.getElementById('sizeName').value  = s.nameSize;
+    document.getElementById('sizeScore').value = s.scoreSize;
+    document.getElementById('sizeFlag').value  = s.flagSize;
+    document.getElementById('sizeNameVal').textContent  = s.nameSize  + ' px';
+    document.getElementById('sizeScoreVal').textContent = s.scoreSize + ' px';
+    document.getElementById('sizeFlagVal').textContent  = s.flagSize  + ' %';
+
+    document.getElementById('posName').value  = s.namePos;
+    document.getElementById('posScore').value = s.scorePos;
+    document.getElementById('posFlag').value  = s.flagPos;
+    document.getElementById('posNameVal').textContent  = Number(s.namePos).toFixed(1)  + ' %';
+    document.getElementById('posScoreVal').textContent = Number(s.scorePos).toFixed(1) + ' %';
+    document.getElementById('posFlagVal').textContent  = Number(s.flagPos).toFixed(1)  + ' %';
+
+    const shifts = [
+      ['shiftNameLeft','nameShiftLeft'],['shiftNameRight','nameShiftRight'],
+      ['shiftScoreLeft','scoreShiftLeft'],['shiftScoreRight','scoreShiftRight'],
+      ['shiftFlagLeft','flagShiftLeft'],['shiftFlagRight','flagShiftRight']
+    ];
+    shifts.forEach(([id, key]) => {
+      const v = Number(s[key] || 0);
+      document.getElementById(id).value = v;
+      document.getElementById(id + 'Val').textContent = v.toFixed(1) + ' %';
+    });
+  }
+
+  function onSizeInput() {
+    const current = loadSizes();
+    const sizes = {
+      ...current,
+      nameSize:  parseInt(document.getElementById('sizeName').value)    || DEFAULT_SIZES.nameSize,
+      scoreSize: parseInt(document.getElementById('sizeScore').value)   || DEFAULT_SIZES.scoreSize,
+      flagSize:  parseInt(document.getElementById('sizeFlag').value)    || DEFAULT_SIZES.flagSize,
+      namePos:   parseFloat(document.getElementById('posName').value),
+      scorePos:  parseFloat(document.getElementById('posScore').value),
+      flagPos:   parseFloat(document.getElementById('posFlag').value),
+      nameShiftLeft:   parseFloat(document.getElementById('shiftNameLeft').value),
+      nameShiftRight:  parseFloat(document.getElementById('shiftNameRight').value),
+      scoreShiftLeft:  parseFloat(document.getElementById('shiftScoreLeft').value),
+      scoreShiftRight: parseFloat(document.getElementById('shiftScoreRight').value),
+      flagShiftLeft:   parseFloat(document.getElementById('shiftFlagLeft').value),
+      flagShiftRight:  parseFloat(document.getElementById('shiftFlagRight').value)
+    };
+    if (isNaN(sizes.namePos))  sizes.namePos  = DEFAULT_SIZES.namePos;
+    if (isNaN(sizes.scorePos)) sizes.scorePos = DEFAULT_SIZES.scorePos;
+    if (isNaN(sizes.flagPos))  sizes.flagPos  = DEFAULT_SIZES.flagPos;
+    ['nameShiftLeft','nameShiftRight','scoreShiftLeft','scoreShiftRight','flagShiftLeft','flagShiftRight']
+      .forEach(k => { if (isNaN(sizes[k])) sizes[k] = 0; });
+
+    saveSizes(sizes);
+    renderSizesControl();
+  }
+
+  function resetSizes() {
+    const current = loadSizes();
+    saveSizes({ ...current,
+      nameSize: DEFAULT_SIZES.nameSize, scoreSize: DEFAULT_SIZES.scoreSize, flagSize: DEFAULT_SIZES.flagSize });
+    renderSizesControl();
+  }
+  function resetPositions() {
+    const current = loadSizes();
+    saveSizes({ ...current,
+      namePos: DEFAULT_SIZES.namePos, scorePos: DEFAULT_SIZES.scorePos, flagPos: DEFAULT_SIZES.flagPos });
+    renderSizesControl();
+  }
+  function resetShifts() {
+    const current = loadSizes();
+    saveSizes({ ...current,
+      nameShiftLeft: 0, nameShiftRight: 0,
+      scoreShiftLeft: 0, scoreShiftRight: 0,
+      flagShiftLeft: 0, flagShiftRight: 0 });
+    renderSizesControl();
+  }
+
+  // ===== СПОЙЛЕР (хранится локально, не в Firebase) =====
+  const SPOILER_KEY = 'obs_scoreboard_spoiler';
+  function toggleSpoiler() {
+    const content = document.getElementById('spoilerContent');
+    const toggle  = document.getElementById('spoilerToggle');
+    const isOpen  = content.classList.toggle('open');
+    toggle.classList.toggle('open', isOpen);
+    try { localStorage.setItem(SPOILER_KEY, isOpen ? '1' : '0'); } catch {}
+  }
+  function restoreSpoilerState() {
+    let isOpen = false;
+    try { isOpen = localStorage.getItem(SPOILER_KEY) === '1'; } catch {}
+    if (isOpen) {
+      document.getElementById('spoilerContent').classList.add('open');
+      document.getElementById('spoilerToggle').classList.add('open');
+    }
+  }
+
+  function findPlayerByName(name) {
+    return loadSettings().players.find(p => p.name === name);
+  }
+  function getCurrentName(side) {
+    return loadSettings().inputMode === 'list'
+      ? document.getElementById(side === 'left' ? 'ctrlSelectLeft' : 'ctrlSelectRight').value
+      : document.getElementById(side === 'left' ? 'ctrlNameLeft' : 'ctrlNameRight').value;
+  }
+  function getCurrentFlag(side) {
+    if (loadSettings().inputMode === 'list') {
+      const name = getCurrentName(side);
+      const p = findPlayerByName(name);
+      return p ? (p.flag || '') : '';
+    }
+    return document.getElementById(side === 'left' ? 'ctrlFlagLeft' : 'ctrlFlagRight').value || '';
+  }
+  function setCurrentName(side, name) {
+    document.getElementById(side === 'left' ? 'ctrlNameLeft' : 'ctrlNameRight').value = name;
+    const sel = document.getElementById(side === 'left' ? 'ctrlSelectLeft' : 'ctrlSelectRight');
+    sel.value = loadSettings().players.some(p => p.name === name) ? name : '';
+  }
+  function setCurrentFlag(side, flag) {
+    document.getElementById(side === 'left' ? 'ctrlFlagLeft' : 'ctrlFlagRight').value = flag || '';
+  }
+  function updateFromControl(extra = {}) {
+    const data = {
+      ...loadData(),
+      tournament: document.getElementById('ctrlTournament').value,
+      nameLeft:   getCurrentName('left'),
+      nameRight:  getCurrentName('right'),
+      scoreLeft:  parseInt(document.getElementById('ctrlScoreLeft').value) || 0,
+      scoreRight: parseInt(document.getElementById('ctrlScoreRight').value) || 0,
+      flagLeft:   getCurrentFlag('left'),
+      flagRight:  getCurrentFlag('right'),
+      ...extra
+    };
+    saveData(data);
+  }
+  function changeScore(side, delta) {
+    const i = document.getElementById(side === 'left' ? 'ctrlScoreLeft' : 'ctrlScoreRight');
+    i.value = Math.max(0, (parseInt(i.value) || 0) + delta);
+    updateFromControl();
+  }
+  function resetScore() {
+    document.getElementById('ctrlScoreLeft').value = 0;
+    document.getElementById('ctrlScoreRight').value = 0;
+    updateFromControl();
+  }
+  function resetAll() {
+    if (!confirm('Сбросить всё? Имена, флаги и счёт будут очищены.')) return;
+    setCurrentName('left', ''); setCurrentName('right', '');
+    setCurrentFlag('left', ''); setCurrentFlag('right', '');
+    document.getElementById('ctrlScoreLeft').value = 0;
+    document.getElementById('ctrlScoreRight').value = 0;
+    updateFromControl();
+  }
+  function swapPlayers() {
+    const lN = getCurrentName('left'), rN = getCurrentName('right');
+    const lF = getCurrentFlag('left'), rF = getCurrentFlag('right');
+    setCurrentName('left', rN); setCurrentName('right', lN);
+    setCurrentFlag('left', rF); setCurrentFlag('right', lF);
+    updateFromControl({ _swapFlag: (loadData()._swapFlag || 0) + 1 });
+  }
+
+  function setInputMode(mode) {
+    const s = loadSettings(); s.inputMode = mode; saveSettings(s); applyInputMode();
+  }
+  function applyInputMode() {
+    const mode = loadSettings().inputMode;
+    document.getElementById('modeManualBtn').classList.toggle('active', mode === 'manual');
+    document.getElementById('modeListBtn').classList.toggle('active', mode === 'list');
+    document.querySelectorAll('.manual-input').forEach(el => el.classList.toggle('hidden', mode !== 'manual'));
+    document.querySelectorAll('.list-input').forEach(el => el.classList.toggle('hidden', mode !== 'list'));
+    document.getElementById('playersManager').classList.toggle('hidden', mode !== 'list');
+    if (mode === 'list') {
+      const data = loadData(); rebuildSelects();
+      const players = loadSettings().players;
+      document.getElementById('ctrlSelectLeft').value  = players.some(p => p.name === data.nameLeft)  ? data.nameLeft  : '';
+      document.getElementById('ctrlSelectRight').value = players.some(p => p.name === data.nameRight) ? data.nameRight : '';
+      updateFromControl();
+    }
+  }
+
+  function flagMarkup(code) {
+    if (!code || !FLAGS[code]) return '—';
+    if (flagFileAvailable[code]) {
+      return `<img src="${FLAGS[code].file}" alt="${FLAGS[code].label}">`;
+    }
+    return FLAGS[code].emoji;
+  }
+
+  function renderPlayersList() {
+    const list = document.getElementById('playersList'); list.innerHTML = '';
+    const players = loadSettings().players;
+    players.forEach((p, idx) => {
+      const item = document.createElement('div');
+      item.className = 'player-item';
+      item.innerHTML = `
+        <span class="pi-flag"></span>
+        <span class="pi-name"></span>
+        <button class="small" title="Переименовать">✏️</button>
+        <button class="small" title="Сменить флаг">🏳️</button>
+        <button class="danger-small" title="Удалить">🗑️</button>
+      `;
+      item.querySelector('.pi-flag').innerHTML = flagMarkup(p.flag);
+      item.querySelector('.pi-name').textContent = p.name;
+      const btns = item.querySelectorAll('button');
+      btns[0].onclick = () => renamePlayer(idx);
+      btns[1].onclick = () => changePlayerFlag(idx);
+      btns[2].onclick = () => removePlayer(idx);
+      list.appendChild(item);
+    });
+    rebuildSelects();
+  }
+
+  function rebuildSelects() {
+    const players = loadSettings().players;
+    ['ctrlSelectLeft','ctrlSelectRight'].forEach(id => {
+      const sel = document.getElementById(id); const prev = sel.value;
+      sel.innerHTML = '<option value="">— не выбрано —</option>' +
+        players.map(p => {
+          const emoji = p.flag && FLAGS[p.flag] ? FLAGS[p.flag].emoji + ' ' : '';
+          return `<option value="${escapeHtml(p.name)}">${emoji}${escapeHtml(p.name)}</option>`;
+        }).join('');
+      if (players.some(p => p.name === prev)) sel.value = prev;
+    });
+  }
+  function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+  function addPlayer() {
+    const i = document.getElementById('newPlayerName');
+    const f = document.getElementById('newPlayerFlag');
+    const n = i.value.trim().slice(0, MAX_NAME_LEN);
+    const flag = f.value;
+    if (!n) return;
+    const s = loadSettings();
+    if (s.players.some(p => p.name === n)) { alert('Игрок с таким именем уже есть.'); return; }
+    s.players.push({ name: n, flag });
+    saveSettings(s);
+    i.value = ''; f.value = '';
+    renderPlayersList();
+  }
+  function removePlayer(idx) {
+    const s = loadSettings();
+    const p = s.players[idx];
+    if (!confirm(`Удалить "${p.name}"?`)) return;
+    s.players.splice(idx, 1); saveSettings(s); renderPlayersList();
+    const data = loadData(); let ch = false;
+    if (data.nameLeft  === p.name) { data.nameLeft  = ''; data.flagLeft  = ''; ch = true; }
+    if (data.nameRight === p.name) { data.nameRight = ''; data.flagRight = ''; ch = true; }
+    if (ch) { saveData(data); renderControl(data); }
+  }
+  function renamePlayer(idx) {
+    const s = loadSettings();
+    const old = s.players[idx].name;
+    const nn = prompt('Новое имя (до ' + MAX_NAME_LEN + ' симв.):', old);
+    if (nn === null) return;
+    const t = nn.trim().slice(0, MAX_NAME_LEN);
+    if (!t) return;
+    if (t !== old && s.players.some(p => p.name === t)) { alert('Уже есть.'); return; }
+    s.players[idx].name = t; saveSettings(s); renderPlayersList();
+    const data = loadData(); let ch = false;
+    if (data.nameLeft  === old) { data.nameLeft  = t; ch = true; }
+    if (data.nameRight === old) { data.nameRight = t; ch = true; }
+    if (ch) {
+      saveData(data); renderControl(data);
+      if (loadSettings().inputMode === 'list') {
+        document.getElementById('ctrlSelectLeft').value  = data.nameLeft;
+        document.getElementById('ctrlSelectRight').value = data.nameRight;
+      }
+    }
+  }
+  function changePlayerFlag(idx) {
+    const s = loadSettings();
+    const p = s.players[idx];
+    const options = ['', 'ru', 'by', 'kz'];
+    const labels  = ['(без флага)', '🇷🇺 Россия', '🇧🇾 Беларусь', '🇰🇿 Казахстан'];
+    const cur = options.indexOf(p.flag || '');
+    const promptMsg = 'Выберите флаг для "' + p.name + '":\n' +
+      options.map((_, i) => `${i} — ${labels[i]}`).join('\n') +
+      '\n\nВведите цифру (0-3):';
+    const answer = prompt(promptMsg, cur >= 0 ? String(cur) : '0');
+    if (answer === null) return;
+    const idxNew = parseInt(answer);
+    if (isNaN(idxNew) || idxNew < 0 || idxNew > 3) { alert('Некорректный ввод.'); return; }
+    s.players[idx].flag = options[idxNew];
+    saveSettings(s); renderPlayersList();
+    const data = loadData(); let ch = false;
+    if (data.nameLeft  === p.name) { data.flagLeft  = options[idxNew]; ch = true; }
+    if (data.nameRight === p.name) { data.flagRight = options[idxNew]; ch = true; }
+    if (ch) saveData(data);
+  }
+
+  function bindAppearanceControls() {
+    document.querySelectorAll('#colorPicker .color-swatch').forEach(sw => {
+      sw.addEventListener('click', () => {
+        const app = loadAppearance();
+        app.bgColor = sw.dataset.color;
+        saveAppearance(app);
+        renderAppearanceControl();
+      });
+    });
+    document.querySelectorAll('#overlayPicker .overlay-option').forEach(op => {
+      op.addEventListener('click', () => {
+        const app = loadAppearance();
+        app.overlayImage = op.dataset.overlay;
+        saveAppearance(app);
+        renderAppearanceControl();
+      });
+    });
+    document.getElementById('ctrlTournamentVisible').addEventListener('change', (e) => {
+      const app = loadAppearance();
+      app.tournamentVisible = e.target.checked;
+      saveAppearance(app);
+    });
+  }
+
+  // Делаем функции глобальными (для inline onclick=...)
+  window.toggleSpoiler = toggleSpoiler;
+  window.setInputMode = setInputMode;
+  window.addPlayer = addPlayer;
+  window.changeScore = changeScore;
+  window.swapPlayers = swapPlayers;
+  window.resetScore = resetScore;
+  window.resetAll = resetAll;
+  window.resetSizes = resetSizes;
+  window.resetPositions = resetPositions;
+  window.resetShifts = resetShifts;
+
+  // ====================================================================
+  // ===== ИНИЦИАЛИЗАЦИЯ =================================================
+  // ====================================================================
+  let lastSwapFlag = 0;
+
+  async function init() {
+    setConnStatus('connecting', '⏳ Подключение к Firebase...');
+    await waitForFirebase();
+    setConnStatus('connected', '✅ Подключено');
+
+    if (isControl) {
+      document.body.classList.add('control-mode');
+      document.getElementById('displayView').style.display = 'none';
+      document.getElementById('controlView').style.display = 'block';
+
+      checkFlagFiles(() => {
+        renderPlayersList();
+        applyInputMode();
+      });
+
+      // Подписка на изменения из Firebase
+      fbSubscribe('data', (val) => {
+        if (val) cachedData = val;
+        renderControl(loadData());
+      });
+      fbSubscribe('sizes', (val) => {
+        if (val) cachedSizes = val;
+        renderSizesControl();
+      });
+      fbSubscribe('appearance', (val) => {
+        if (val) cachedAppearance = val;
+        renderAppearanceControl();
+      });
+      fbSubscribe('settings', (val) => {
+        if (val) cachedSettings = val;
+        renderPlayersList();
+        applyInputMode();
+      });
+
+      // Слушатели полей ввода
+      ['ctrlTournament','ctrlNameLeft','ctrlNameRight','ctrlScoreLeft','ctrlScoreRight','ctrlFlagLeft','ctrlFlagRight']
+        .forEach(id => document.getElementById(id).addEventListener('input', () => updateFromControl()));
+      document.getElementById('ctrlFlagLeft').addEventListener('change', () => updateFromControl());
+      document.getElementById('ctrlFlagRight').addEventListener('change', () => updateFromControl());
+      document.getElementById('ctrlSelectLeft').addEventListener('change', () => updateFromControl());
+      document.getElementById('ctrlSelectRight').addEventListener('change', () => updateFromControl());
+
+      [
+        'sizeName','sizeScore','sizeFlag',
+        'posName','posScore','posFlag',
+        'shiftNameLeft','shiftNameRight',
+        'shiftScoreLeft','shiftScoreRight',
+        'shiftFlagLeft','shiftFlagRight'
+      ].forEach(id => document.getElementById(id).addEventListener('input', onSizeInput));
+
+      bindAppearanceControls();
+      restoreSpoilerState();
+
+    } else {
+      // Режим OBS
+      checkFlagFiles(() => {
+        renderDisplay(loadData(), { animate: false });
+      });
+
+      fbSubscribe('sizes', (val) => {
+        if (val) cachedSizes = val;
+        applySizesToOverlay(loadSizes());
+        renderDisplay(loadData(), { animate: false });
+      });
+      fbSubscribe('appearance', (val) => {
+        if (val) cachedAppearance = val;
+        applyAppearance(loadAppearance());
+      });
+      fbSubscribe('data', (val) => {
+        if (val) cachedData = val;
+        const data = loadData();
+        if ((data._swapFlag || 0) !== lastSwapFlag && lastSwapFlag !== 0) {
+          lastSwapFlag = data._swapFlag || 0;
+          animateSwap(); renderDisplay(data, { animate: false });
+        } else {
+          lastSwapFlag = data._swapFlag || 0;
+          renderDisplay(data, { animate: true });
+        }
+      });
+
+      window.addEventListener('resize', () => {
+        renderDisplay(loadData(), { animate: false });
+      });
+    }
+  }
+
+  init();
+</script>
+</body>
+</html>
